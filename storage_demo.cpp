@@ -1,0 +1,43 @@
+#include "_config/_config.h"
+#if COMPONENT_STORAGE
+#include "storage.h"
+#include "storage_demo.h"
+#include "uCosmos/uCosmos.h"
+#if STORAGE_USE_DEMO_COMMANDS
+
+namespace storage {
+	
+void test_cmd(int argc, char * argv[]) {
+	print_ok();
+}
+
+void set_cmd(int argc, char * argv[]) {
+	CMD_HELP("name:str value:dec");
+
+	char name[32];
+	size_t name_len = sizeof(name);
+	if(parse_ascii_string(argv[1], name, &name_len, sizeof(name), 1) != parse_ok) return;
+
+	uint8_t value;
+	if(parse_dec(argv[2], &value) != parse_ok) return;
+
+	set(name, value);
+}
+
+void get_cmd(int argc, char * argv[]) {
+	CMD_HELP("name:str default_value:dec");
+
+	char name[32];
+	size_t name_len = sizeof(name);
+	if(parse_ascii_string(argv[1], name, &name_len, sizeof(name), 1) != parse_ok) return;
+
+	uint8_t default_value;
+	if(parse_dec(argv[2], &default_value) != parse_ok) return;
+
+	uint8_t value = get(name, default_value);
+	LOGI("value = %" PRIu8, value);
+}
+
+}
+#endif
+#endif
