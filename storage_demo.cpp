@@ -8,7 +8,34 @@
 namespace storage {
 	
 void test_cmd(int argc, char * argv[]) {
-	print_ok();
+	char name[100] = {0};
+	size_t name_len = 0;
+	if(parse_ascii_string(argv[1], name, &name_len, sizeof(name))) return;
+
+	FILE *read_file = fopen(name, "rb");
+
+	if(read_file == nullptr) {
+		LOGE("Nie udało się odczytać pliku %s", name);
+		return;
+	}
+	
+	int counter = 0;
+
+	while(1) {
+		int chr = fgetc(read_file);
+
+		if(chr == EOF) {
+			goto koniec;
+		}
+			
+		printf("%c", chr);
+		counter++;
+	}
+
+	koniec:
+	fclose(read_file);
+	LOGI("Koniec pliku, długość: %d", counter);
+
 }
 
 void set_cmd(int argc, char * argv[]) {
