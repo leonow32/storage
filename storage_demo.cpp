@@ -7,35 +7,16 @@
 
 namespace storage {
 	
-void test_cmd(int argc, char * argv[]) {
-	char name[100] = {0};
-	size_t name_len = 0;
-	if(parse_ascii_string(argv[1], name, &name_len, sizeof(name))) return;
+void load_file_cmd(int argc, char * argv[]) {
+	char   var_name[STORAGE_VAR_NAME_BUF_SIZE] = {0};
+	size_t var_name_len = 0;
+	if(parse_ascii_string(argv[1], var_name, &var_name_len, sizeof(var_name))) return;
 
-	FILE *read_file = fopen(name, "rb");
+	char path[STORAGE_VAR_NAME_BUF_SIZE+10] = {0};
+	path_get(var_name, path);
 
-	if(read_file == nullptr) {
-		LOGE("Nie udało się odczytać pliku %s", name);
-		return;
-	}
-	
-	int counter = 0;
-
-	while(1) {
-		int chr = fgetc(read_file);
-
-		if(chr == EOF) {
-			goto koniec;
-		}
-			
-		printf("%c", chr);
-		counter++;
-	}
-
-	koniec:
-	fclose(read_file);
-	LOGI("Koniec pliku, długość: %d", counter);
-
+	print_file(path);
+	print_ok();
 }
 
 void set_cmd(int argc, char * argv[]) {

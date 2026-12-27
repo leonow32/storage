@@ -13,6 +13,9 @@
 namespace storage {
 	void init(void);
 
+	void path_get(const char * var_name, char * path);
+	void print_file(const char * path);
+
 	void set(const char * name, const uint8_t value);
 	uint8_t get(const char * name, const uint8_t default_value);
 

@@ -4,7 +4,7 @@
 #include "_config/storage_config.h"
 
 namespace storage {
-	void test_cmd(int argc, char * argv[]);
+	void load_file_cmd(int argc, char * argv[]);
 	void set_cmd(int argc, char * argv[]);
 	void get_cmd(int argc, char * argv[]);
 }

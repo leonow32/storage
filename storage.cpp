@@ -20,10 +20,34 @@ namespace storage {
 	
 	void init(void) {
 		LOGI("%s", __func__);
-		
 	}
 
-	
+	void path_get(const char * var_name, char * path) {
+		snprintf(path, STORAGE_PATH_SIZE, "var/%s.txt", var_name);
+		LOGI("%s(var_name=%s) -> %s", __func__, var_name, path);
+	}
+
+	void print_file(const char * path) {
+		LOGI("%s(path=%s)", __func__, path);
+		FILE *file = fopen(path, "rb");
+		if(file == nullptr) {LOGE("Can't open %s", path); return;}
+		int counter = 0;
+
+		while(1) {
+			int chr = fgetc(file);
+
+			if(chr == EOF) {
+				break;
+			}
+				
+			printf("%c", chr);
+			counter++;
+		}
+
+		fclose(file);
+		printf("\n");
+		LOGI("End of file, length: %d", counter);
+	}
 
 	void set(const char * name, const uint8_t value) {
 		LOGI("%s(name=%s, value=%" PRIu8 ")", __func__, name, value);
