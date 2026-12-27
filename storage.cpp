@@ -6,15 +6,15 @@
 #include "storage.h"
 #include "_config/storage_config.h"
 
-#if ESP_PLATFORM
+// #if ESP_PLATFORM
 
-#elif PICO_RP2040 || PICO_RP2350
+// #elif PICO_RP2040 || PICO_RP2350
 
-#elif WIN32 || WIN64
+// #elif WIN32 || WIN64
 	
-#elif __linux__
+// #elif __linux__
 
-#endif
+// #endif
 
 namespace storage {
 	
