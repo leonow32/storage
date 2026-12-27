@@ -6,15 +6,15 @@
 #include "storage.h"
 #include "_config/storage_config.h"
 
-// #if ESP_PLATFORM
+#if ESP_PLATFORM
 
-// #elif PICO_RP2040 || PICO_RP2350
+#elif PICO_RP2040 || PICO_RP2350
 
-// #elif WIN32 || WIN64
-	
-// #elif __linux__
-
-// #endif
+#elif WIN32 || WIN64
+	// #include <filesystem>
+#elif __linux__
+	// #include <filesystem>
+#endif
 
 namespace storage {
 	
@@ -25,6 +25,22 @@ namespace storage {
 	void path_get(const char * var_name, char * path) {
 		snprintf(path, STORAGE_PATH_SIZE, "var/%s.txt", var_name);
 		LOGI("%s(var_name=%s) -> %s", __func__, var_name, path);
+	}
+
+	bool var_check(const char * var_name) {
+		if(var_name == nullptr) {
+			return false;
+		}
+
+		char path[STORAGE_VAR_NAME_BUF_SIZE+10] = {0};
+		path_get(var_name, path);
+
+		FILE *file = fopen(path, "rb");
+		if(file == nullptr) {
+			return false;
+		}
+		fclose(file);
+		return true;
 	}
 
 	void print_file(const char * path) {

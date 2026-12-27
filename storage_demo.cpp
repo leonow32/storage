@@ -19,6 +19,17 @@ void load_file_cmd(int argc, char * argv[]) {
 	print_ok();
 }
 
+void var_check_cmd(int argc, char * argv[]) {
+	CMD_HELP("name:str");
+
+	char   var_name[STORAGE_VAR_NAME_BUF_SIZE] = {0};
+	size_t var_name_len = 0;
+	if(parse_ascii_string(argv[1], var_name, &var_name_len, sizeof(var_name))) return;
+
+	bool result = var_check(var_name);
+	printf("%s\n", result ? "true" : "false");
+}
+
 void set_cmd(int argc, char * argv[]) {
 	CMD_HELP("name:str value:dec");
 
