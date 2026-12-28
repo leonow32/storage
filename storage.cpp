@@ -3,6 +3,9 @@
 #include <cstdio>
 #include <cstring>
 #include <string>
+#if defined(_WIN32) || defined(__linux__)
+#include <filesystem>
+#endif
 #include "storage.h"
 #include "_config/storage_config.h"
 
@@ -23,24 +26,99 @@ namespace storage {
 	}
 
 	void path_get(const char * var_name, char * path) {
-		snprintf(path, STORAGE_PATH_SIZE, "var/%s.txt", var_name);
+		snprintf(path, STORAGE_PATH_SIZE, "%s/%s.txt", STORAGE_FOLDER, var_name);
 		LOGI("%s(var_name=%s) -> %s", __func__, var_name, path);
 	}
 
-	bool var_check(const char * var_name) {
-		if(var_name == nullptr) {
-			return false;
-		}
+	bool var_exists(const char * var_name) {
+		if(var_name == nullptr) 		return false;
 
 		char path[STORAGE_VAR_NAME_BUF_SIZE+10] = {0};
 		path_get(var_name, path);
 
 		FILE *file = fopen(path, "rb");
-		if(file == nullptr) {
-			return false;
-		}
+		if(file == nullptr) 			return false;
 		fclose(file);
 		return true;
+	}
+
+	bool var_load(const char * var_name, char * var_value, size_t buffer_size) {
+		if(var_name == nullptr) 		return false;
+		if(var_value == nullptr) 		return false;
+		if(buffer_size == 0) 			return false;
+
+		char path[STORAGE_VAR_NAME_BUF_SIZE+10] = {0};
+		path_get(var_name, path);
+
+		FILE *file = fopen(path, "rb");
+		if(file == nullptr) 			return false;
+
+		size_t bytes_read = fread(var_value, 1, buffer_size - 1, file);
+		if(ferror(file) != 0) {
+			fclose(file);
+			return false;
+		}
+		var_value[bytes_read] = '\0';
+
+		return fclose(file) == 0;
+	}
+
+	bool var_save(const char * var_name, const char * var_value) {
+		if(var_name == nullptr) 		return false;
+		if(var_value == nullptr) 		return false;
+
+		char path[STORAGE_VAR_NAME_BUF_SIZE+10] = {0};
+		path_get(var_name, path);
+
+		FILE *file = fopen(path, "wb");
+		if(file == nullptr) 			return false;
+
+		bool success = true;
+		size_t value_size = strlen(var_value);
+		if(value_size > 0 && fwrite(var_value, 1, value_size, file) != value_size) {
+			success = false;
+		}
+		if(ferror(file) != 0) {
+			success = false;
+		}
+		if(fclose(file) != 0) {
+			success = false;
+		}
+
+		return success;
+	}
+
+	void var_list(void) {
+		try {
+			for(const auto &entry : std::filesystem::directory_iterator(STORAGE_FOLDER)) {
+				if(!entry.is_regular_file() || entry.path().extension() != ".txt") {
+					continue;
+				}
+
+				const std::string path = entry.path().string();
+				const std::string name = entry.path().filename().string();
+				FILE *file = fopen(path.c_str(), "rb");
+				char content[41] = {0};
+				if(file != nullptr) {
+					size_t content_index = 0;
+					int character;
+					while((character = fgetc(file)) != EOF && content_index < 40) {
+						content[content_index++] = static_cast<char>(character);
+					}
+					content[content_index] = '\0';
+					fclose(file);
+				}
+				else {
+					strncpy(content, "[read error]", sizeof(content) - 1);
+					content[sizeof(content) - 1] = '\0';
+				}
+
+				printf("%-32.32s %-40.40s\n", name.c_str(), content);
+			}
+		}
+		catch(const std::filesystem::filesystem_error &error) {
+			LOGE("Nie można otworzyć folderu %s: %s", STORAGE_FOLDER, error.what());
+		}
 	}
 
 	void print_file(const char * path) {

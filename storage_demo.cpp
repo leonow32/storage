@@ -19,15 +19,52 @@ void load_file_cmd(int argc, char * argv[]) {
 	print_ok();
 }
 
-void var_check_cmd(int argc, char * argv[]) {
+void var_exist_cmd(int argc, char * argv[]) {
 	CMD_HELP("name:str");
 
 	char   var_name[STORAGE_VAR_NAME_BUF_SIZE] = {0};
 	size_t var_name_len = 0;
 	if(parse_ascii_string(argv[1], var_name, &var_name_len, sizeof(var_name))) return;
 
-	bool result = var_check(var_name);
+	bool result = var_exists(var_name);
 	printf("%s\n", result ? "true" : "false");
+}
+
+void var_save_cmd(int argc, char * argv[]) {
+	CMD_HELP("name:str value:str");
+
+	char var_name[STORAGE_VAR_NAME_BUF_SIZE] = {0};
+	size_t var_name_len = 0;
+	if(parse_ascii_string(argv[1], var_name, &var_name_len, sizeof(var_name))) return;
+
+	char var_value[STORAGE_VAR_NAME_BUF_SIZE] = {0};
+	size_t var_value_len = 0;
+	if(parse_ascii_string(argv[2], var_value, &var_value_len, sizeof(var_value))) return;
+
+	if(!var_save(var_name, var_value)) {
+		LOGE("Failed to save %s", var_name);
+		return;
+	}
+	print_ok();
+}
+
+void var_load_cmd(int argc, char * argv[]) {
+	CMD_HELP("name:str");
+
+	char var_name[STORAGE_VAR_NAME_BUF_SIZE] = {0};
+	size_t var_name_len = 0;
+	if(parse_ascii_string(argv[1], var_name, &var_name_len, sizeof(var_name))) return;
+
+	char var_value[STORAGE_VAR_NAME_BUF_SIZE] = {0};
+	if(!var_load(var_name, var_value, sizeof(var_value))) {
+		LOGE("Failed to load %s", var_name);
+		return;
+	}
+	printf("%s\n", var_value);
+}
+
+void var_list_cmd(int argc, char * argv[]) {
+	var_list();
 }
 
 void set_cmd(int argc, char * argv[]) {
