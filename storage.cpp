@@ -7,7 +7,6 @@
 #include "_config/storage_config.h"
 
 #if ESP_PLATFORM
-	// #include "nvs.h"
 	#include "nvs_flash.h"
 #elif PICO_RP2040 || PICO_RP2350
 
@@ -35,24 +34,21 @@ namespace storage {
 		ESP_ERROR_CHECK(nvs_open("nvs", NVS_READWRITE, &nvs_handle));
 	}
 
-	// void path_get(const char * var_name, char * path) {
-	// 	snprintf(path, STORAGE_PATH_SIZE, "%s/%s.txt", STORAGE_FOLDER, var_name);
-	// 	LOGI("%s(var_name=%s) -> %s", __func__, var_name, path);
-	// }
-
 	bool var_exists(const char * var_name) {
 		if(var_name == nullptr) 		return false;
+		return nvs_find_key(nvs_handle, var_name, nullptr) == ESP_OK;
+	}
 
-		
+	bool var_delete(const char * var_name) {
+		if(nvs_erase_key(nvs_handle, var_name) != ESP_OK) return false;
+		if(nvs_commit(nvs_handle) != ESP_OK) return false;
 		return true;
 	}
 
-	bool var_load(const char * var_name, char * var_value, size_t buffer_size) {
-		if(var_name == nullptr) 		return false;
-		if(var_value == nullptr) 		return false;
-		if(buffer_size == 0) 			return false;
-
-		return false;
+	bool var_delete_all(void) {
+		if(nvs_erase_all(nvs_handle) != ESP_OK) return false;
+		if(nvs_commit(nvs_handle) != ESP_OK) return false;
+		return true;
 	}
 
 	bool var_load_dec(const char * var_name, uint32_t * var_value, uint32_t default_value) {
@@ -66,18 +62,26 @@ namespace storage {
 		return true;
 	}
 
-	bool var_save(const char * var_name, const char * var_value) {
+	bool var_load_str(const char * var_name, char * var_value, size_t buffer_size) {
 		if(var_name == nullptr) 		return false;
 		if(var_value == nullptr) 		return false;
+		if(buffer_size == 0) 			return false;
 
-		
-		return true;
+		return false;
 	}
 
 	bool var_save_dec(const char * var_name,uint32_t var_value) {
 		if(var_name == nullptr) 		return false;
 
 		nvs_set_u32(nvs_handle, var_name, var_value);
+		return true;
+	}
+
+	bool var_save_str(const char * var_name, const char * var_value) {
+		if(var_name == nullptr) 		return false;
+		if(var_value == nullptr) 		return false;
+
+		
 		return true;
 	}
 
@@ -100,7 +104,6 @@ namespace storage {
 		nvs_entry entry[126];
 	};
 
-	// Common data
 	static nvs_page buf;
 
 	static uint8_t find_ns_id(const esp_partition_t* nvs, const char* ns) {
@@ -222,10 +225,6 @@ namespace storage {
 			pagenr++;
 		}
 	}
-
-
-
-	
 #elif PICO_RP2040 || PICO_RP2350
 
 #elif WIN32 || WIN64 || __linux__
@@ -250,7 +249,7 @@ namespace storage {
 		return true;
 	}
 
-	bool var_load(const char * var_name, char * var_value, size_t buffer_size) {
+	bool var_load_str(const char * var_name, char * var_value, size_t buffer_size) {
 		if(var_name == nullptr) 		return false;
 		if(var_value == nullptr) 		return false;
 		if(buffer_size == 0) 			return false;
@@ -271,7 +270,7 @@ namespace storage {
 		return fclose(file) == 0;
 	}
 
-	bool var_save(const char * var_name, const char * var_value) {
+	bool var_save_str(const char * var_name, const char * var_value) {
 		if(var_name == nullptr) 		return false;
 		if(var_value == nullptr) 		return false;
 
