@@ -3,24 +3,232 @@
 #include <cstdio>
 #include <cstring>
 #include <string>
-#if defined(_WIN32) || defined(__linux__)
-#include <filesystem>
-#endif
 #include "storage.h"
 #include "_config/storage_config.h"
 
 #if ESP_PLATFORM
-
+	// #include "nvs.h"
+	#include "nvs_flash.h"
 #elif PICO_RP2040 || PICO_RP2350
 
 #elif WIN32 || WIN64
-	// #include <filesystem>
+	#include <filesystem>
 #elif __linux__
-	// #include <filesystem>
+	#include <filesystem>
 #endif
 
 namespace storage {
+
+#if ESP_PLATFORM
+	static nvs_handle_t nvs_handle;
+
+	void init(void) {
+		LOGI("%s", __func__);
+		esp_err_t err = nvs_flash_init();
+		if (err == ESP_ERR_NVS_NO_FREE_PAGES || err == ESP_ERR_NVS_NEW_VERSION_FOUND) {
+			ESP_ERROR_CHECK(nvs_flash_erase());
+			err = nvs_flash_init();
+		}
+		ESP_ERROR_CHECK(err);
+
+		// Open
+		ESP_ERROR_CHECK(nvs_open("nvs", NVS_READWRITE, &nvs_handle));
+	}
+
+	// void path_get(const char * var_name, char * path) {
+	// 	snprintf(path, STORAGE_PATH_SIZE, "%s/%s.txt", STORAGE_FOLDER, var_name);
+	// 	LOGI("%s(var_name=%s) -> %s", __func__, var_name, path);
+	// }
+
+	bool var_exists(const char * var_name) {
+		if(var_name == nullptr) 		return false;
+
+		
+		return true;
+	}
+
+	bool var_load(const char * var_name, char * var_value, size_t buffer_size) {
+		if(var_name == nullptr) 		return false;
+		if(var_value == nullptr) 		return false;
+		if(buffer_size == 0) 			return false;
+
+		return false;
+	}
+
+	bool var_load_dec(const char * var_name, uint32_t * var_value, uint32_t default_value) {
+		if(var_name == nullptr) 		return false;
+		if(var_value == nullptr) 		return false;
+		
+		uint32_t value = default_value;
+		nvs_get_u32(nvs_handle, var_name, &value);
+		*var_value = value;
+
+		return true;
+	}
+
+	bool var_save(const char * var_name, const char * var_value) {
+		if(var_name == nullptr) 		return false;
+		if(var_value == nullptr) 		return false;
+
+		
+		return true;
+	}
+
+	bool var_save_dec(const char * var_name,uint32_t var_value) {
+		if(var_name == nullptr) 		return false;
+
+		nvs_set_u32(nvs_handle, var_name, var_value);
+		return true;
+	}
+
+	struct nvs_entry {
+		uint8_t  ns;         // Namespace ID
+		uint8_t  type;       // type of value
+		uint8_t  span;       // Number of entries used for this item
+		uint8_t  rvs;        // Reserved, should be 0xFF
+		uint32_t crc;        // crc
+		char     key[16];    // key in Ascii
+		uint64_t data;       // data in entry 
+	};
+
+	struct nvs_page {                                    // For nvs entries - 1 page is 4096 bytes
+		uint32_t  state;
+		uint32_t  seqnr;
+		uint32_t  unused[5];
+		uint32_t  crc;
+		uint8_t   bitmap[32];
+		nvs_entry entry[126];
+	};
+
+	// Common data
+	static nvs_page buf;
+
+	static uint8_t find_ns_id(const esp_partition_t* nvs, const char* ns) {
+		esp_err_t result = ESP_OK;                 // result of reading partition
+		uint32_t  offset = 0;                      // Offset in nvs partition
+		uint8_t   i;                               // Index in entry 0..125
+		uint8_t   bm;                              // bitmap for an entry
+		uint8_t   res = 0xFF;                      // Function result
+
+		while(offset < nvs->size) {
+			
+			// Read 1 page in nvs partition
+			result = esp_partition_read(nvs, offset, &buf, sizeof(nvs_page));
+			if(result != ESP_OK) {
+				printf("Error reading NVS!\n");
+				break;
+			}
+			
+			i = 0;
+			while(i<126) {
+				bm = (buf.bitmap[i/4] >> ((i%4) * 2)) & 0x03;  // Get bitmap for this entry
+				if ((bm == 2) && (buf.entry[i].ns == 0) && (strcmp(ns, buf.entry[i].key) == 0))	{
+					res = buf.entry[i].data & 0xFF;                      // Return the ID
+					offset = nvs->size;                                  // stop outer loop as well
+					break;
+				}
+				else {
+					if(bm==2) {
+						i += buf.entry[i].span;                             // Next entry
+					}
+					else {
+						i++;
+					}
+				}
+			}
+			offset += sizeof(nvs_page);                              // Prepare to read next page in nvs
+		}
+		return res;
+	}
+
+	void var_list(void) {
+		esp_partition_iterator_t  pi;                              // Iterator for find
+		const esp_partition_t*    nvs;                             // ptr to partition struct
+		const char*               partname = "nvs";
+		uint8_t                   pagenr = 0;                      // Page number in NVS
+		uint8_t                   i;                               // Index in entry 0..125
+		uint8_t                   bm;                              // bitmap for an entry
+		uint32_t                  offset = 0;                      // Offset in nvs partition
+		uint8_t                   namespace_ID;                    // Namespace ID found
 	
+		// Get partition iterator for this partition
+		pi = esp_partition_find(ESP_PARTITION_TYPE_DATA, ESP_PARTITION_SUBTYPE_ANY, partname);
+		if(pi) {
+			nvs = esp_partition_get(pi);                          // Get partition struct
+			esp_partition_iterator_release(pi);                   // Release the iterator
+			printf("Partition %s found, %ld bytes \n", partname, nvs->size);
+		}
+		else {
+			printf("Partition %s not found!\n", partname);
+			return;
+		}
+	
+		namespace_ID = find_ns_id(nvs, "nvs");             // Find ID of our namespace in NVS
+		printf("Namespace ID of \"nvs\" partition is %d\n", namespace_ID);
+	
+		printf("ID  key             Ty Val\n");
+		
+		while(offset < nvs->size) {
+			
+			// Read 1 page in nvs partition
+			ESP_ERROR_CHECK(esp_partition_read(nvs, offset, &buf, sizeof(nvs_page)));
+	
+			//dbgprint ( "" );
+			//dbgprint ( "Dump page %d", pagenr );
+			//dbgprint ( "state is %08X", buf.state );
+			//dbgprint ( "seqnr is %08X", buf.seqnr );
+			//dbgprint ( "crc   is %08X", buf.crc );
+			
+			i = 0;
+			while(i < 126) {
+				bm = (buf.bitmap[i/4] >> ((i % 4) * 2)) & 0x03;  // Get bitmap for this entry
+				if(bm == 2) {
+					if((namespace_ID == 0xFF) || ( buf.entry[i].ns == namespace_ID)) {                     // Show all if ID = 0xFF otherwise just my namespace
+						//printf("key %03d: %s, type: %02X, value: %llX\n", i, buf.entry[i].key, buf.entry[i].type, buf.entry[i].data);                       // Print entrynr
+	
+						printf("%03d ", i);
+						printf("%15s ", buf.entry[i].key);
+						printf("%02X ", buf.entry[i].type);
+						switch(buf.entry[i].type) {
+							case 1:
+								printf("%02X       ", uint8_t(buf.entry[i].data));
+								printf("%u ",  uint8_t(buf.entry[i].data));
+								break;
+							
+							case 2:
+								printf("%04X     ", uint16_t(buf.entry[i].data));
+								printf("%u ",  uint16_t(buf.entry[i].data));
+								break;
+
+							case 4:
+								printf("%08lX ", uint32_t(buf.entry[i].data));
+								printf("%lu ",  uint32_t(buf.entry[i].data));
+								break;
+							
+							default:
+								printf("%16llX ", uint64_t(buf.entry[i].data));
+								printf("%llu ",  uint64_t(buf.entry[i].data));
+								break;
+						}
+						printf("\n");
+					}
+					i += buf.entry[i].span;                              // Next entry
+				}
+				else {
+					i++;
+				}
+			}
+			offset += sizeof(nvs_page);                              // Prepare to read next page in nvs
+			pagenr++;
+		}
+	}
+
+
+
+	
+#elif PICO_RP2040 || PICO_RP2350
+
+#elif WIN32 || WIN64 || __linux__
 	void init(void) {
 		LOGI("%s", __func__);
 	}
@@ -285,6 +493,8 @@ namespace storage {
 
 		return default_value;
 	}
+#endif
+
 }
 
 #endif
