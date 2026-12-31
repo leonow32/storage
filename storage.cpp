@@ -1,8 +1,5 @@
 #include "_config/_config.h"
 #if COMPONENT_STORAGE
-#include <cstdio>
-#include <cstring>
-#include <string>
 #include "storage.h"
 #include "_config/storage_config.h"
 
@@ -12,8 +9,14 @@
 
 #elif WIN32 || WIN64
 	#include <filesystem>
+	#include <cstdio>
+	#include <cstring>
+	#include <string>
 #elif __linux__
 	#include <filesystem>
+	#include <cstdio>
+	#include <cstring>
+	#include <string>
 #endif
 
 namespace storage {
@@ -29,59 +32,58 @@ namespace storage {
 			err = nvs_flash_init();
 		}
 		ESP_ERROR_CHECK(err);
-
-		// Open
-		ESP_ERROR_CHECK(nvs_open("nvs", NVS_READWRITE, &nvs_handle));
+		ESP_ERROR_CHECK(nvs_open(STORAGE_NAMESPACE, NVS_READWRITE, &nvs_handle));
 	}
 
-	bool var_exists(const char * var_name) {
+	bool exists(const char * var_name) {
 		if(var_name == nullptr) 		return false;
 		return nvs_find_key(nvs_handle, var_name, nullptr) == ESP_OK;
 	}
 
-	bool var_delete(const char * var_name) {
+	bool remove(const char * var_name) {
 		if(nvs_erase_key(nvs_handle, var_name) != ESP_OK) return false;
 		if(nvs_commit(nvs_handle) != ESP_OK) return false;
 		return true;
 	}
 
-	bool var_delete_all(void) {
+	bool remove_all(void) {
 		if(nvs_erase_all(nvs_handle) != ESP_OK) return false;
 		if(nvs_commit(nvs_handle) != ESP_OK) return false;
 		return true;
 	}
 
-	bool var_load_dec(const char * var_name, uint32_t * var_value, uint32_t default_value) {
+	bool load_dec(const char * var_name, uint32_t * var_value, uint32_t default_value) {
 		if(var_name == nullptr) 		return false;
 		if(var_value == nullptr) 		return false;
-		
 		uint32_t value = default_value;
-		nvs_get_u32(nvs_handle, var_name, &value);
+		bool result = nvs_get_u32(nvs_handle, var_name, &value) == ESP_OK;
 		*var_value = value;
-
-		return true;
+		return result;
 	}
 
-	bool var_load_str(const char * var_name, char * var_value, size_t buffer_size) {
+	bool load_str(const char * var_name, char * var_value, size_t buffer_size) {
 		if(var_name == nullptr) 		return false;
 		if(var_value == nullptr) 		return false;
 		if(buffer_size == 0) 			return false;
-
-		return false;
-	}
-
-	bool var_save_dec(const char * var_name,uint32_t var_value) {
-		if(var_name == nullptr) 		return false;
-
-		nvs_set_u32(nvs_handle, var_name, var_value);
+		
+		size_t length = buffer_size;
+		if(nvs_get_str(nvs_handle, var_name, var_value, &length) != ESP_OK) return false;
+		if(nvs_commit(nvs_handle) != ESP_OK) return false;
 		return true;
 	}
 
-	bool var_save_str(const char * var_name, const char * var_value) {
+	bool save_dec(const char * var_name,uint32_t var_value) {
+		if(var_name == nullptr) 		return false;
+
+		return nvs_set_u32(nvs_handle, var_name, var_value) == ESP_OK;
+	}
+
+	bool save_str(const char * var_name, const char * var_value) {
 		if(var_name == nullptr) 		return false;
 		if(var_value == nullptr) 		return false;
 
-		
+		if(nvs_set_str(nvs_handle, var_name, var_value) != ESP_OK) return false;
+		if(nvs_commit(nvs_handle) != ESP_OK) return false;
 		return true;
 	}
 
@@ -92,14 +94,18 @@ namespace storage {
 		uint8_t  rvs;        // Reserved, should be 0xFF
 		uint32_t crc;        // crc
 		char     key[16];    // key in Ascii
-		uint64_t data;       // data in entry 
+		union {
+			uint64_t data;       // primitive value
+			struct {
+				uint16_t data_size;
+				uint16_t reserved;
+				uint32_t data_crc;
+			} var_length;
+		};
 	};
 
 	struct nvs_page {                                    // For nvs entries - 1 page is 4096 bytes
-		uint32_t  state;
-		uint32_t  seqnr;
-		uint32_t  unused[5];
-		uint32_t  crc;
+		uint8_t   header[32];
 		uint8_t   bitmap[32];
 		nvs_entry entry[126];
 	};
@@ -114,8 +120,6 @@ namespace storage {
 		uint8_t   res = 0xFF;                      // Function result
 
 		while(offset < nvs->size) {
-			
-			// Read 1 page in nvs partition
 			result = esp_partition_read(nvs, offset, &buf, sizeof(nvs_page));
 			if(result != ESP_OK) {
 				printf("Error reading NVS!\n");
@@ -144,10 +148,9 @@ namespace storage {
 		return res;
 	}
 
-	void var_list(void) {
+	void list(void) {
 		esp_partition_iterator_t  pi;                              // Iterator for find
 		const esp_partition_t*    nvs;                             // ptr to partition struct
-		const char*               partname = "nvs";
 		uint8_t                   pagenr = 0;                      // Page number in NVS
 		uint8_t                   i;                               // Index in entry 0..125
 		uint8_t                   bm;                              // bitmap for an entry
@@ -155,43 +158,31 @@ namespace storage {
 		uint8_t                   namespace_ID;                    // Namespace ID found
 	
 		// Get partition iterator for this partition
-		pi = esp_partition_find(ESP_PARTITION_TYPE_DATA, ESP_PARTITION_SUBTYPE_ANY, partname);
+		pi = esp_partition_find(ESP_PARTITION_TYPE_DATA, ESP_PARTITION_SUBTYPE_ANY, STORAGE_NAMESPACE);
 		if(pi) {
 			nvs = esp_partition_get(pi);                          // Get partition struct
 			esp_partition_iterator_release(pi);                   // Release the iterator
-			printf("Partition %s found, %ld bytes \n", partname, nvs->size);
+			printf("Partition %s found, %" PRIu32 " bytes \n", STORAGE_NAMESPACE, nvs->size);
 		}
 		else {
-			printf("Partition %s not found!\n", partname);
+			printf("Partition %s not found!\n", STORAGE_NAMESPACE);
 			return;
 		}
 	
-		namespace_ID = find_ns_id(nvs, "nvs");             // Find ID of our namespace in NVS
-		printf("Namespace ID of \"nvs\" partition is %d\n", namespace_ID);
+		namespace_ID = find_ns_id(nvs, STORAGE_NAMESPACE);
 	
-		printf("ID  key             Ty Val\n");
+		printf("Name            Ty Value\n");
 		
 		while(offset < nvs->size) {
-			
-			// Read 1 page in nvs partition
 			ESP_ERROR_CHECK(esp_partition_read(nvs, offset, &buf, sizeof(nvs_page)));
-	
-			//dbgprint ( "" );
-			//dbgprint ( "Dump page %d", pagenr );
-			//dbgprint ( "state is %08X", buf.state );
-			//dbgprint ( "seqnr is %08X", buf.seqnr );
-			//dbgprint ( "crc   is %08X", buf.crc );
 			
 			i = 0;
 			while(i < 126) {
 				bm = (buf.bitmap[i/4] >> ((i % 4) * 2)) & 0x03;  // Get bitmap for this entry
 				if(bm == 2) {
 					if((namespace_ID == 0xFF) || ( buf.entry[i].ns == namespace_ID)) {                     // Show all if ID = 0xFF otherwise just my namespace
-						//printf("key %03d: %s, type: %02X, value: %llX\n", i, buf.entry[i].key, buf.entry[i].type, buf.entry[i].data);                       // Print entrynr
-	
-						printf("%03d ", i);
-						printf("%15s ", buf.entry[i].key);
-						printf("%02X ", buf.entry[i].type);
+						printf("%-15s ", buf.entry[i].key);
+						printf("%02X ",  buf.entry[i].type);
 						switch(buf.entry[i].type) {
 							case 1:
 								printf("%02X       ", uint8_t(buf.entry[i].data));
@@ -206,6 +197,24 @@ namespace storage {
 							case 4:
 								printf("%08lX ", uint32_t(buf.entry[i].data));
 								printf("%lu ",  uint32_t(buf.entry[i].data));
+								break;
+
+							case 0x21:
+								{
+									size_t span = buf.entry[i].span;
+									size_t data_size = buf.entry[i].var_length.data_size;
+									size_t available_size = (span > 1 && i + span <= 126)
+										? (span - 1) * sizeof(nvs_entry)
+										: 0;
+									if(span > 1 && i + span <= 126 && data_size <= available_size) {
+										const char * value = reinterpret_cast<const char *>(&buf.entry[i + 1]);
+										if(data_size > 0 && value[data_size - 1] == '\0') data_size--;
+										printf("%.*s", static_cast<int>(data_size), value);
+									}
+									else {
+										printf("<invalid>");
+									}
+								}
 								break;
 							
 							default:
@@ -232,12 +241,12 @@ namespace storage {
 		LOGI("%s", __func__);
 	}
 
-	void path_get(const char * var_name, char * path) {
+	static void path_get(const char * var_name, char * path) {
 		snprintf(path, STORAGE_PATH_SIZE, "%s/%s.txt", STORAGE_FOLDER, var_name);
 		LOGI("%s(var_name=%s) -> %s", __func__, var_name, path);
 	}
 
-	bool var_exists(const char * var_name) {
+	bool exists(const char * var_name) {
 		if(var_name == nullptr) 		return false;
 
 		char path[STORAGE_VAR_NAME_BUF_SIZE+10] = {0};
@@ -249,7 +258,7 @@ namespace storage {
 		return true;
 	}
 
-	bool var_load_str(const char * var_name, char * var_value, size_t buffer_size) {
+	bool load_str(const char * var_name, char * var_value, size_t buffer_size) {
 		if(var_name == nullptr) 		return false;
 		if(var_value == nullptr) 		return false;
 		if(buffer_size == 0) 			return false;
@@ -270,7 +279,7 @@ namespace storage {
 		return fclose(file) == 0;
 	}
 
-	bool var_save_str(const char * var_name, const char * var_value) {
+	bool save_str(const char * var_name, const char * var_value) {
 		if(var_name == nullptr) 		return false;
 		if(var_value == nullptr) 		return false;
 
@@ -295,7 +304,7 @@ namespace storage {
 		return success;
 	}
 
-	void var_list(void) {
+	void list(void) {
 		try {
 			for(const auto &entry : std::filesystem::directory_iterator(STORAGE_FOLDER)) {
 				if(!entry.is_regular_file() || entry.path().extension() != ".txt") {

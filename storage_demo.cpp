@@ -12,57 +12,51 @@ static void debug(bool result) {
 	else       print_false();
 }
 
-void var_exist_cmd(int argc, char * argv[]) {
+void exist_cmd(int argc, char * argv[]) {
 	CMD_HELP("name:str");
 
 	char   var_name[STORAGE_VAR_NAME_BUF_SIZE] = {0};
 	if(parse_ascii_string(argv[1], var_name, sizeof(var_name))) return;
 
-	debug(var_exists(var_name));
+	debug(exists(var_name));
 }
 
-void var_delete_cmd(int argc, char * argv[]) {
+void remove_cmd(int argc, char * argv[]) {
 	CMD_HELP("name:str");
 
 	char   var_name[STORAGE_VAR_NAME_BUF_SIZE] = {0};
 	if(parse_ascii_string(argv[1], var_name, sizeof(var_name))) return;
 
-	debug(var_delete(var_name));
+	debug(remove(var_name));
 }
 
-void var_delete_all_cmd(int argc, char * argv[]) {
-	debug(var_delete_all());
+void remove_all_cmd(int argc, char * argv[]) {
+	debug(remove_all());
 }
 
-void var_load_dec_cmd(int argc, char * argv[]) {
+void load_dec_cmd(int argc, char * argv[]) {
 	CMD_HELP("name:str");
 
 	char var_name[STORAGE_VAR_NAME_BUF_SIZE] = {0};
 	if(parse_ascii_string(argv[1], var_name, sizeof(var_name))) return;
 
 	uint32_t var_value = 0;
-	if(!var_load_dec(var_name, &var_value, 0)) {
-		LOGE("Failed to load %s", var_name);
-		return;
-	}
+	debug(load_dec(var_name, &var_value));
 	printf("%" PRIu32 "\n", var_value);
 }
 
-void var_load_str_cmd(int argc, char * argv[]) {
+void load_str_cmd(int argc, char * argv[]) {
 	CMD_HELP("name:str");
 
 	char var_name[STORAGE_VAR_NAME_BUF_SIZE] = {0};
 	if(parse_ascii_string(argv[1], var_name, sizeof(var_name))) return;
 
-	char var_value[STORAGE_VAR_NAME_BUF_SIZE] = {0};
-	if(!var_load_str(var_name, var_value, sizeof(var_value))) {
-		LOGE("Failed to load %s", var_name);
-		return;
-	}
+	char var_value[100] = {0};
+	debug(load_str(var_name, var_value, sizeof(var_value)));
 	printf("%s\n", var_value);
 }
 
-void var_save_dec_cmd(int argc, char * argv[]) {
+void save_dec_cmd(int argc, char * argv[]) {
 	CMD_HELP("name:str value:dec");
 
 	char var_name[STORAGE_VAR_NAME_BUF_SIZE] = {0};
@@ -71,31 +65,23 @@ void var_save_dec_cmd(int argc, char * argv[]) {
 	uint32_t var_value = 0;
 	if(parse_dec(argv[2], &var_value)) return;
 
-	if(!var_save_dec(var_name, var_value)) {
-		LOGE("Failed to save %s", var_name);
-		return;
-	}
-	print_ok();
+	debug(save_dec(var_name, var_value));
 }
 
-void var_save_str_cmd(int argc, char * argv[]) {
+void save_str_cmd(int argc, char * argv[]) {
 	CMD_HELP("name:str value:str");
 
 	char var_name[STORAGE_VAR_NAME_BUF_SIZE] = {0};
 	if(parse_ascii_string(argv[1], var_name, sizeof(var_name))) return;
 
-	char var_value[STORAGE_VAR_NAME_BUF_SIZE] = {0};
+	char var_value[100] = {0};
 	if(parse_ascii_string(argv[2], var_value, sizeof(var_value))) return;
 
-	if(!var_save_str(var_name, var_value)) {
-		LOGE("Failed to save %s", var_name);
-		return;
-	}
-	print_ok();
+	debug(save_str(var_name, var_value));
 }
 
-void var_list_cmd(int argc, char * argv[]) {
-	var_list();
+void list_cmd(int argc, char * argv[]) {
+	list();
 }
 
 }
