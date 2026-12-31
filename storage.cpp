@@ -6,7 +6,13 @@
 #if ESP_PLATFORM
 	#include "nvs_flash.h"
 #elif PICO_RP2040 || PICO_RP2350
-	// TODO
+	#include <cstdio>
+	#include <cstring>
+	#include <cstdlib>
+	#include "pico.h"
+	#include "pico/stdlib.h"
+	#include "pico/flash.h"
+	#include "hardware/flash.h"
 #elif WIN32 || WIN64 || __linux__
 	#include <filesystem>
 	#include <cstdio>
@@ -231,7 +237,341 @@ namespace storage {
 		}
 	}
 #elif PICO_RP2040 || PICO_RP2350
+	static constexpr uint32_t pico_storage_magic = 0x55534F53u;
+	static constexpr uint32_t pico_storage_record_magic = 0x52454344u;
+	static constexpr uint32_t pico_storage_version = 1u;
+	static constexpr uint32_t pico_storage_align = 4u;
+	static constexpr uint32_t pico_storage_type_dec = 1u;
+	static constexpr uint32_t pico_storage_type_str = 2u;
 
+	struct pico_storage_header {
+		uint32_t magic;
+		uint32_t version;
+		uint32_t used;
+		uint32_t reserved;
+	};
+
+	struct pico_storage_record {
+		uint32_t magic;
+		uint16_t key_size;
+		uint16_t type;
+		uint32_t data_size;
+		uint32_t checksum;
+	};
+
+	struct pico_flash_write {
+		uint32_t offset;
+		uint32_t size;
+		const uint8_t *data;
+	};
+
+	static uint8_t pico_storage_buffer[STORAGE_FLASH_SIZE];
+
+	static uint32_t align4(uint32_t value) {
+		return (value + pico_storage_align - 1u) & ~(pico_storage_align - 1u);
+	}
+
+	static uint32_t pico_storage_offset(void) {
+		uint32_t size = PICO_FLASH_SIZE_BYTES;
+		uint32_t reserved = STORAGE_FLASH_SIZE;
+		if(size < reserved) return 0xFFFFFFFFu;
+		return size - reserved;
+	}
+
+	static const uint8_t *pico_storage_flash(void) {
+		return reinterpret_cast<const uint8_t *>(XIP_BASE + pico_storage_offset());
+	}
+
+	static bool var_name_valid(const char *var_name) {
+		if(var_name == nullptr) return false;
+
+		size_t length = strlen(var_name);
+		if(length == 0 || length >= STORAGE_VAR_NAME_BUF_SIZE) return false;
+
+		for(size_t i = 0; i < length; i++) {
+			unsigned char character = static_cast<unsigned char>(var_name[i]);
+			if(character < 32 || character == '/' || character == '\\' ||
+			   character == ':' || character == '*' || character == '?' ||
+			   character == '"' || character == '<' || character == '>' || character == '|') {
+				return false;
+			}
+		}
+		return true;
+	}
+
+	static uint32_t pico_checksum(const void *key, uint16_t key_size, const void *data, uint32_t data_size) {
+		uint32_t checksum = 2166136261u;
+		const uint8_t *bytes = static_cast<const uint8_t *>(key);
+		for(uint16_t i = 0; i < key_size; i++) {
+			checksum ^= bytes[i];
+			checksum *= 16777619u;
+		}
+		bytes = static_cast<const uint8_t *>(data);
+		for(uint32_t i = 0; i < data_size; i++) {
+			checksum ^= bytes[i];
+			checksum *= 16777619u;
+		}
+		return checksum;
+	}
+
+	static bool pico_storage_ready(void) {
+		if(pico_storage_offset() == 0xFFFFFFFFu) return false;
+		if(STORAGE_FLASH_SIZE < sizeof(pico_storage_header)) return false;
+		return true;
+	}
+
+	static void pico_init_buffer(void) {
+		memset(pico_storage_buffer, 0xFF, sizeof(pico_storage_buffer));
+		pico_storage_header *header = reinterpret_cast<pico_storage_header *>(pico_storage_buffer);
+		header->magic = pico_storage_magic;
+		header->version = pico_storage_version;
+		header->used = sizeof(pico_storage_header);
+		header->reserved = 0;
+	}
+
+	static void pico_flash_write_callback(void *param) {
+		pico_flash_write *write = static_cast<pico_flash_write *>(param);
+		flash_range_erase(write->offset, align4(write->size));
+		for(uint32_t page = 0; page < write->size; page += FLASH_PAGE_SIZE) {
+			flash_range_program(write->offset + page, write->data + page, FLASH_PAGE_SIZE);
+		}
+	}
+
+	static bool pico_flash_write_all(uint32_t offset, const uint8_t *data, uint32_t size) {
+		if(size == 0 || (size % FLASH_PAGE_SIZE) != 0) return false;
+		pico_flash_write write = {offset, size, data};
+		return flash_safe_execute(pico_flash_write_callback, &write, 1000) == PICO_OK;
+	}
+
+	void init(void) {
+		LOGI("%s", __func__);
+		pico_storage_ready();
+	}
+
+	static bool pico_header_valid(const pico_storage_header *header) {
+		return header != nullptr &&
+		       header->magic == pico_storage_magic &&
+		       header->version == pico_storage_version &&
+		       header->used >= sizeof(pico_storage_header) &&
+		       header->used <= STORAGE_FLASH_SIZE;
+	}
+
+	static bool pico_find_record(const char *var_name, uint32_t *record_offset, pico_storage_record *record_out) {
+		if(!pico_storage_ready() || !var_name_valid(var_name)) return false;
+
+		const uint8_t *storage = pico_storage_flash();
+		const pico_storage_header *header = reinterpret_cast<const pico_storage_header *>(storage);
+		if(!pico_header_valid(header)) return false;
+
+		uint32_t position = sizeof(pico_storage_header);
+		while(position + sizeof(pico_storage_record) <= header->used) {
+			const pico_storage_record *record = reinterpret_cast<const pico_storage_record *>(storage + position);
+			if(record->magic != pico_storage_record_magic) break;
+
+			uint32_t record_size = align4(sizeof(pico_storage_record) + record->key_size + record->data_size);
+			if(record_size == 0 || position + record_size > header->used || position + record_size > STORAGE_FLASH_SIZE) break;
+
+			const char *key = reinterpret_cast<const char *>(storage + position + sizeof(pico_storage_record));
+			if(record->key_size == strlen(var_name) && memcmp(key, var_name, record->key_size) == 0) {
+				if(record_offset != nullptr) *record_offset = position;
+				if(record_out != nullptr) *record_out = *record;
+				return true;
+			}
+			position += record_size;
+		}
+		return false;
+	}
+
+	bool exists(const char *var_name) {
+		return pico_find_record(var_name, nullptr, nullptr);
+	}
+
+	static bool pico_rewrite(uint32_t excluded_offset, uint32_t *excluded_end, const char *new_key, uint16_t new_key_size, uint16_t new_type, const void *new_data, uint32_t new_data_size) {
+		pico_init_buffer();
+		pico_storage_header *header = reinterpret_cast<pico_storage_header *>(pico_storage_buffer);
+		uint32_t used = sizeof(pico_storage_header);
+
+		const uint8_t *storage = pico_storage_flash();
+		const pico_storage_header *old_header = reinterpret_cast<const pico_storage_header *>(storage);
+
+		if(pico_header_valid(old_header)) {
+			uint32_t position = sizeof(pico_storage_header);
+			while(position + sizeof(pico_storage_record) <= old_header->used) {
+				const pico_storage_record *record = reinterpret_cast<const pico_storage_record *>(storage + position);
+				if(record->magic != pico_storage_record_magic) break;
+				uint32_t record_size = align4(sizeof(pico_storage_record) + record->key_size + record->data_size);
+				if(record_size == 0 || position + record_size > old_header->used || position + record_size > STORAGE_FLASH_SIZE)
+					break;
+
+				bool exclude = (excluded_offset != 0xFFFFFFFFu && position == excluded_offset);
+				if(!exclude && new_key != nullptr && record->key_size == new_key_size) {
+					const char *record_key = reinterpret_cast<const char *>(storage + position + sizeof(pico_storage_record));
+					exclude = memcmp(record_key, new_key, new_key_size) == 0;
+				}
+				if(!exclude) {
+					uint32_t copy_size = record_size;
+					if(used + copy_size > STORAGE_FLASH_SIZE) return false;
+					memcpy(pico_storage_buffer + used, storage + position, copy_size);
+					used += copy_size;
+				}
+				else if(excluded_end != nullptr) {
+					*excluded_end = position + record_size;
+				}
+				position += record_size;
+			}
+		}
+
+		if(new_key != nullptr) {
+			uint32_t record_size = align4(sizeof(pico_storage_record) + new_key_size + new_data_size);
+			if(used + record_size > STORAGE_FLASH_SIZE) return false;
+
+			pico_storage_record *record = reinterpret_cast<pico_storage_record *>(pico_storage_buffer + used);
+			record->magic = pico_storage_record_magic;
+			record->key_size = new_key_size;
+			record->type = new_type;
+			record->data_size = new_data_size;
+			memcpy(pico_storage_buffer + used + sizeof(pico_storage_record), new_key, new_key_size);
+			memcpy(pico_storage_buffer + used + sizeof(pico_storage_record) + new_key_size, new_data, new_data_size);
+			record->checksum = pico_checksum(new_key, new_key_size, new_data, new_data_size);
+			used += record_size;
+		}
+
+		header->used = used;
+		return pico_flash_write_all(pico_storage_offset(), pico_storage_buffer, STORAGE_FLASH_SIZE);
+	}
+
+	bool remove(const char *var_name) {
+		if(!var_name_valid(var_name)) return false;
+		uint32_t offset = 0;
+		if(!pico_find_record(var_name, &offset, nullptr)) return false;
+		uint32_t excluded_end = 0;
+		return pico_rewrite(offset, &excluded_end, nullptr, 0, 0, nullptr, 0);
+	}
+
+	bool remove_all(void) {
+		if(!pico_storage_ready()) return false;
+		pico_init_buffer();
+		return pico_flash_write_all(pico_storage_offset(), pico_storage_buffer, STORAGE_FLASH_SIZE);
+	}
+
+	bool load_dec(const char *var_name, uint32_t *var_value, uint32_t default_value) {
+		if(var_value == nullptr) return false;
+		*var_value = default_value;
+
+		uint32_t offset = 0;
+		pico_storage_record record;
+		if(!pico_find_record(var_name, &offset, &record)) return false;
+		if(record.type != pico_storage_type_dec || record.data_size != sizeof(uint32_t)) return false;
+
+		const uint8_t *storage = pico_storage_flash();
+		const uint8_t *data = storage + offset + sizeof(pico_storage_record) + record.key_size;
+		if(pico_checksum(var_name, record.key_size, data, record.data_size) != record.checksum) return false;
+		memcpy(var_value, data, sizeof(uint32_t));
+		return true;
+	}
+
+	bool load_str(const char *var_name, char *var_value, size_t buffer_size) {
+		if(var_value == nullptr || buffer_size == 0) return false;
+		var_value[0] = '\0';
+
+		uint32_t offset = 0;
+		pico_storage_record record;
+		if(!pico_find_record(var_name, &offset, &record)) return false;
+		if(record.type != pico_storage_type_str) return false;
+
+		const uint8_t *storage = pico_storage_flash();
+		const uint8_t *data = storage + offset + sizeof(pico_storage_record) + record.key_size;
+		if(pico_checksum(var_name, record.key_size, data, record.data_size) != record.checksum) return false;
+		if(record.data_size >= buffer_size) return false;
+
+		memcpy(var_value, data, record.data_size);
+		var_value[record.data_size] = '\0';
+		return true;
+	}
+
+	bool save_dec(const char *var_name, uint32_t var_value) {
+		if(!var_name_valid(var_name)) return false;
+
+		uint32_t offset = 0;
+		pico_storage_record record;
+		if(pico_find_record(var_name, &offset, &record) &&
+		   record.type == pico_storage_type_dec &&
+		   record.data_size == sizeof(uint32_t)) {
+			const uint8_t *storage = pico_storage_flash();
+			const uint8_t *data = storage + offset + sizeof(pico_storage_record) + record.key_size;
+			uint32_t current_value;
+			memcpy(&current_value, data, sizeof(current_value));
+			if(pico_checksum(var_name, record.key_size, data, record.data_size) == record.checksum && current_value == var_value) {
+				return true;
+			}
+		}
+
+		return pico_rewrite(0xFFFFFFFFu, nullptr, var_name, static_cast<uint16_t>(strlen(var_name)), pico_storage_type_dec, &var_value, sizeof(var_value));
+	}
+
+	bool save_str(const char *var_name, const char *var_value) {
+		if(!var_name_valid(var_name) || var_value == nullptr) return false;
+
+		uint16_t key_size = static_cast<uint16_t>(strlen(var_name));
+		uint32_t data_size = static_cast<uint32_t>(strlen(var_value));
+		if(key_size >= STORAGE_VAR_NAME_BUF_SIZE) return false;
+		if(sizeof(pico_storage_record) + key_size + data_size + 1u >
+		   STORAGE_FLASH_SIZE - sizeof(pico_storage_header)) return false;
+
+		uint32_t offset = 0;
+		pico_storage_record record;
+		if(pico_find_record(var_name, &offset, &record) &&
+		   record.type == pico_storage_type_str &&
+		   record.data_size == data_size) {
+			const uint8_t *storage = pico_storage_flash();
+			const uint8_t *data = storage + offset + sizeof(pico_storage_record) + record.key_size;
+			if(pico_checksum(var_name, record.key_size, data, record.data_size) == record.checksum && memcmp(data, var_value, data_size) == 0) {
+				return true;
+			}
+		}
+
+		return pico_rewrite(0xFFFFFFFFu, nullptr, var_name, key_size, pico_storage_type_str, var_value, data_size);
+	}
+
+	void list(void) {
+		if(!pico_storage_ready()) return;
+		const uint8_t *storage = pico_storage_flash();
+		const pico_storage_header *header =
+			reinterpret_cast<const pico_storage_header *>(storage);
+		if(!pico_header_valid(header)) {
+			printf("Storage is empty or not initialized\n");
+			return;
+		}
+
+		printf("Name            Ty Value\n");
+		uint32_t position = sizeof(pico_storage_header);
+		while(position + sizeof(pico_storage_record) <= header->used) {
+			const pico_storage_record *record = reinterpret_cast<const pico_storage_record *>(storage + position);
+			if(record->magic != pico_storage_record_magic) break;
+			uint32_t record_size = align4(sizeof(pico_storage_record) + record->key_size + record->data_size);
+			if(record_size == 0 || position + record_size > header->used || position + record_size > STORAGE_FLASH_SIZE) break;
+
+			const uint8_t *key = storage + position + sizeof(pico_storage_record);
+			const uint8_t *data = key + record->key_size;
+			printf("%-15.*s ", record->key_size, key);
+			if(record->type == pico_storage_type_dec && record->data_size == sizeof(uint32_t)) {
+				uint32_t value;
+				memcpy(&value, data, sizeof(value));
+				printf("%02X %" PRIu32 "\n", record->type, value);
+			}
+			else if(record->type == pico_storage_type_str) {
+				printf("%02X ", record->type);
+				for(uint32_t i = 0; i < record->data_size && i < 40; i++) {
+					putchar(data[i]);
+				}
+				putchar('\n');
+			}
+			else {
+				printf("%02X <invalid>\n", record->type);
+			}
+			position += record_size;
+		}
+	}
 #elif WIN32 || WIN64 || __linux__
 	void init(void) {
 		LOGI("%s", __func__);

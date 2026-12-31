@@ -17,6 +17,10 @@
 		#define STORAGE_FOLDER				"var"
 	#endif
 
+	#if PICO_RP2040 || PICO_RP2350
+		#define STORAGE_FLASH_SIZE			(64 * 1024)
+	#endif
+
 	#define STORAGE_CONFIG_DONE
 #endif
 
