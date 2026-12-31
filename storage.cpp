@@ -6,17 +6,13 @@
 #if ESP_PLATFORM
 	#include "nvs_flash.h"
 #elif PICO_RP2040 || PICO_RP2350
-
-#elif WIN32 || WIN64
+	// TODO
+#elif WIN32 || WIN64 || __linux__
 	#include <filesystem>
 	#include <cstdio>
 	#include <cstring>
 	#include <string>
-#elif __linux__
-	#include <filesystem>
-	#include <cstdio>
-	#include <cstring>
-	#include <string>
+	#include <charconv>
 #endif
 
 namespace storage {
@@ -239,55 +235,156 @@ namespace storage {
 #elif WIN32 || WIN64 || __linux__
 	void init(void) {
 		LOGI("%s", __func__);
+		try {
+			std::filesystem::create_directories(STORAGE_FOLDER);
+		}
+		catch(const std::filesystem::filesystem_error &error) {
+			LOGE("Can't create the folder %s: %s", STORAGE_FOLDER, error.what());
+		}
 	}
 
-	static void path_get(const char * var_name, char * path) {
-		snprintf(path, STORAGE_PATH_SIZE, "%s/%s.txt", STORAGE_FOLDER, var_name);
-		LOGI("%s(var_name=%s) -> %s", __func__, var_name, path);
+	static bool var_name_valid(const char * var_name) {
+		if(var_name == nullptr) return false;
+
+		size_t length = strlen(var_name);
+		if(length == 0 || length >= STORAGE_VAR_NAME_BUF_SIZE) return false;
+
+		for(size_t i = 0; i < length; i++) {
+			unsigned char character = static_cast<unsigned char>(var_name[i]);
+			if(character < 32 || character == '/' || character == '\\' ||
+			   character == ':' || character == '*' || character == '?' ||
+			   character == '"' || character == '<' || character == '>' || character == '|') {
+				return false;
+			}
+		}
+
+		if(strcmp(var_name, ".") == 0 || strcmp(var_name, "..") == 0) return false;
+		if(var_name[length - 1] == '.' || var_name[length - 1] == ' ') return false;
+		return true;
+	}
+
+	static std::filesystem::path path_get(const char * var_name) {
+		std::filesystem::path path = std::filesystem::path(STORAGE_FOLDER) / (std::string(var_name) + ".txt");
+		return path;
 	}
 
 	bool exists(const char * var_name) {
-		if(var_name == nullptr) 		return false;
+		if(!var_name_valid(var_name)) return false;
 
-		char path[STORAGE_VAR_NAME_BUF_SIZE+10] = {0};
-		path_get(var_name, path);
+		try {
+			return std::filesystem::is_regular_file(path_get(var_name));
+		}
+		catch(const std::filesystem::filesystem_error &error) {
+			LOGE("Can't check the variable %s: %s", var_name, error.what());
+			return false;
+		}
+	}
 
-		FILE *file = fopen(path, "rb");
-		if(file == nullptr) 			return false;
-		fclose(file);
+	bool remove(const char * var_name) {
+		if(!var_name_valid(var_name)) return false;
+
+		try {
+			if(!std::filesystem::is_regular_file(path_get(var_name))) return false;
+			return std::filesystem::remove(path_get(var_name));
+		}
+		catch(const std::filesystem::filesystem_error &error) {
+			LOGE("Can't delete the variable %s: %s", var_name, error.what());
+			return false;
+		}
+	}
+
+	bool remove_all(void) {
+		try {
+			std::filesystem::path folder(STORAGE_FOLDER);
+			if(!std::filesystem::exists(folder)) return true;
+			if(!std::filesystem::is_directory(folder)) return false;
+
+			bool success = true;
+			for(const auto &entry : std::filesystem::directory_iterator(folder)) {
+				if(!entry.is_regular_file() || entry.path().extension() != ".txt") continue;
+				if(!std::filesystem::remove(entry.path())) success = false;
+			}
+			return success;
+		}
+		catch(const std::filesystem::filesystem_error &error) {
+			LOGE("Can't delete all the variables: %s", error.what());
+			return false;
+		}
+	}
+
+	bool load_dec(const char * var_name, uint32_t * var_value, uint32_t default_value) {
+		if(!var_name_valid(var_name)) return false;
+		if(var_value == nullptr) return false;
+
+		*var_value = default_value;
+
+		FILE *file = fopen(path_get(var_name).string().c_str(), "rb");
+		if(file == nullptr) return false;
+
+		char buffer[32] = {0};
+		size_t bytes_read = fread(buffer, 1, sizeof(buffer) - 1, file);
+		int read_error = ferror(file);
+		bool too_long = bytes_read == sizeof(buffer) - 1 && fgetc(file) != EOF;
+		int close_error = fclose(file);
+		if(read_error != 0 || too_long || close_error != 0) return false;
+
+		buffer[bytes_read] = '\0';
+		uint32_t value = 0;
+		const char *end = buffer + bytes_read;
+		auto result = std::from_chars(buffer, end, value);
+		if(result.ec != std::errc{} || result.ptr != end) return false;
+
+		*var_value = value;
 		return true;
 	}
 
 	bool load_str(const char * var_name, char * var_value, size_t buffer_size) {
-		if(var_name == nullptr) 		return false;
-		if(var_value == nullptr) 		return false;
-		if(buffer_size == 0) 			return false;
+		if(!var_name_valid(var_name)) return false;
+		if(var_value == nullptr) return false;
+		if(buffer_size == 0) return false;
 
-		char path[STORAGE_VAR_NAME_BUF_SIZE+10] = {0};
-		path_get(var_name, path);
+		var_value[0] = '\0';
 
-		FILE *file = fopen(path, "rb");
-		if(file == nullptr) 			return false;
+		FILE *file = fopen(path_get(var_name).string().c_str(), "rb");
+		if(file == nullptr) return false;
 
 		size_t bytes_read = fread(var_value, 1, buffer_size - 1, file);
-		if(ferror(file) != 0) {
-			fclose(file);
-			return false;
-		}
+		int read_error = ferror(file);
+		bool too_long = bytes_read == buffer_size - 1 && fgetc(file) != EOF;
+		int close_error = fclose(file);
+		if(read_error != 0 || too_long || close_error != 0) return false;
+
 		var_value[bytes_read] = '\0';
 
-		return fclose(file) == 0;
+		return true;
+	}
+
+	bool save_dec(const char * var_name, uint32_t var_value) {
+		if(!var_name_valid(var_name)) return false;
+
+		char buffer[32] = {0};
+		auto result = std::to_chars(buffer, buffer + sizeof(buffer) - 1, var_value);
+		if(result.ec != std::errc{}) return false;
+
+		std::filesystem::path path = path_get(var_name);
+		FILE *file = fopen(path.string().c_str(), "wb");
+		if(file == nullptr) return false;
+
+		size_t length = static_cast<size_t>(result.ptr - buffer);
+		bool success = length == 0 || fwrite(buffer, 1, length, file) == length;
+		if(ferror(file) != 0) success = false;
+		if(fclose(file) != 0) success = false;
+
+		return success;
 	}
 
 	bool save_str(const char * var_name, const char * var_value) {
-		if(var_name == nullptr) 		return false;
-		if(var_value == nullptr) 		return false;
+		if(!var_name_valid(var_name)) return false;
+		if(var_value == nullptr) return false;
 
-		char path[STORAGE_VAR_NAME_BUF_SIZE+10] = {0};
-		path_get(var_name, path);
-
-		FILE *file = fopen(path, "wb");
-		if(file == nullptr) 			return false;
+		std::filesystem::path path = path_get(var_name);
+		FILE *file = fopen(path.string().c_str(), "wb");
+		if(file == nullptr) return false;
 
 		bool success = true;
 		size_t value_size = strlen(var_value);
@@ -312,7 +409,7 @@ namespace storage {
 				}
 
 				const std::string path = entry.path().string();
-				const std::string name = entry.path().filename().string();
+				const std::string name = entry.path().stem().string();
 				FILE *file = fopen(path.c_str(), "rb");
 				char content[41] = {0};
 				if(file != nullptr) {
@@ -333,173 +430,8 @@ namespace storage {
 			}
 		}
 		catch(const std::filesystem::filesystem_error &error) {
-			LOGE("Nie można otworzyć folderu %s: %s", STORAGE_FOLDER, error.what());
+			LOGE("Can't open the folder %s: %s", STORAGE_FOLDER, error.what());
 		}
-	}
-
-	void print_file(const char * path) {
-		LOGI("%s(path=%s)", __func__, path);
-		FILE *file = fopen(path, "rb");
-		if(file == nullptr) {LOGE("Can't open %s", path); return;}
-		int counter = 0;
-
-		while(1) {
-			int chr = fgetc(file);
-
-			if(chr == EOF) {
-				break;
-			}
-				
-			printf("%c", chr);
-			counter++;
-		}
-
-		fclose(file);
-		printf("\n");
-		LOGI("End of file, length: %d", counter);
-	}
-
-	void set(const char * name, const uint8_t value) {
-		LOGI("%s(name=%s, value=%" PRIu8 ")", __func__, name, value);
-
-		if(name == nullptr || std::strchr(name, ' ') != nullptr) {
-			LOGE("Nieprawidłowa nazwa zmiennej");
-			return;
-		}
-
-		FILE *read_file = fopen(STORAGE_FILE, "rb");
-		std::string content;
-		if(read_file != nullptr) {
-			int character;
-			while((character = fgetc(read_file)) != EOF) {
-				content.push_back(char(character));
-			}
-			if(ferror(read_file) != 0) {
-				LOGE("Nie udało się odczytać pliku %s", STORAGE_FILE);
-			}
-			fclose(read_file);
-		}
-
-		std::string updated;
-		bool found = false;
-		size_t position = 0;
-		while(position < content.size()) {
-			std::size_t newline = content.find('\n', position);
-			if(newline == std::string::npos) {
-				newline = content.size();
-			}
-
-			std::string line = content.substr(position, newline - position);
-			bool has_carriage_return = !line.empty() && line.back() == '\r';
-			if(has_carriage_return) {
-				line.pop_back();
-			}
-
-			std::size_t separator = line.find(' ');
-			if(separator != std::string::npos && line.substr(0, separator) == name) {
-				line = std::string(name) + " " + std::to_string(value);
-				found = true;
-			}
-
-			updated += line;
-			if(has_carriage_return) {
-				updated += '\r';
-			}
-			if(newline < content.size()) {
-				updated += '\n';
-				position = newline + 1;
-			} else {
-				position = content.size();
-			}
-		}
-
-		if(!found) {
-			if(!updated.empty() && updated.back() != '\n') {
-				updated += '\n';
-			}
-			updated += std::string(name) + " " + std::to_string(value) + "\n";
-		}
-
-		FILE *write_file = fopen(STORAGE_FILE, "wb");
-		if(write_file == nullptr) {
-			LOGE("Nie można otworzyć pliku przechowywania do zapisu");
-			return;
-		}
-
-		if(fputs(updated.c_str(), write_file) == EOF) {
-			LOGE("Nie udało się zapisać pliku przechowywania");
-		}
-
-		if(fclose(write_file) != 0) {
-			LOGE("Nie udało się zamknąć pliku przechowywania");
-		}
-	}
-
-	uint8_t get(const char * name, const uint8_t default_value) {
-		const char *log_name = name != nullptr ? name : "(null)";
-		LOGI("%s(name=%s, default_value=%" PRIu8 ")", __func__, log_name, default_value);
-
-		if(name == nullptr || std::strchr(name, ' ') != nullptr) {
-			LOGE("Nieprawidłowa nazwa zmiennej");
-			return default_value;
-		}
-
-		FILE *read_file = fopen(STORAGE_FILE, "rb");
-		if(read_file == nullptr) {
-			return default_value;
-		}
-
-		std::string content;
-		int character;
-		while((character = fgetc(read_file)) != EOF) {
-			content.push_back(char(character));
-		}
-		if(ferror(read_file) != 0) {
-			LOGE("Nie udało się odczytać pliku %s", STORAGE_FILE);
-			fclose(read_file);
-			return default_value;
-		}
-		fclose(read_file);
-
-		size_t position = 0;
-		while(position < content.size()) {
-			std::size_t newline = content.find('\n', position);
-			if(newline == std::string::npos) {
-				newline = content.size();
-			}
-
-			std::string line = content.substr(position, newline - position);
-			if(!line.empty() && line.back() == '\r') {
-				line.pop_back();
-			}
-
-			std::size_t separator = line.find(' ');
-			if(separator != std::string::npos && line.substr(0, separator) == name) {
-				std::string value = line.substr(separator + 1);
-				if(!value.empty()) {
-					bool is_decimal = true;
-					unsigned int parsed_value = 0;
-					for(char digit : value) {
-						if(digit < '0' || digit > '9') {
-							is_decimal = false;
-							break;
-						}
-						parsed_value = parsed_value * 10u + static_cast<unsigned int>(digit - '0');
-						if(parsed_value > UINT8_MAX) {
-							is_decimal = false;
-							break;
-						}
-					}
-					if(is_decimal) {
-						return static_cast<uint8_t>(parsed_value);
-					}
-				}
-			}
-
-			position = newline < content.size() ? newline + 1 : content.size();
-		}
-
-		return default_value;
 	}
 #endif
 
